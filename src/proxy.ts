@@ -1,41 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Ratelimit } from '@upstash/ratelimit';
 import { Redis } from '@upstash/redis';
+import { verifyGuestCookie } from '@/lib/server/guest-session';
 
 const ratelimit = process.env.UPSTASH_REDIS_REST_URL
   ? new Ratelimit({ redis: Redis.fromEnv(), limiter: Ratelimit.slidingWindow(10, '10 s'), analytics: true })
   : null;
 
-async function verifyGuestCookie(token?: string): Promise<boolean> {
-  if (!token) return false;
-  try {
-    const [val, sig] = token.split('.');
-    if (!val || !sig) return false;
-    const expiresAt = parseInt(val, 10);
-    if (isNaN(expiresAt) || Date.now() > expiresAt) return false;
-
-    const secret = process.env.STORE_SESSION_SECRET || 'fallback_secret';
-    const enc = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      'raw',
-      enc.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-    const expectedSig = await crypto.subtle.sign('HMAC', key, enc.encode(val));
-    const b64Sig = btoa(String.fromCharCode(...new Uint8Array(expectedSig)));
-    return b64Sig === sig;
-  } catch {
-    return false;
-  }
-}
-
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const launchMode = (process.env.STORE_LAUNCH_MODE || 'PRIVATE').toUpperCase();
 
-  // 1. Always allow webhooks, payment callbacks, guest auth API, and static assets
   if (
     pathname.startsWith('/api/webhooks') ||
     pathname.startsWith('/api/yoco') ||
@@ -46,16 +21,11 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // 2. Admin Protection
-  if (pathname.startsWith('/admin') && !pathname.startsWith('/admin/login')) {
-    if (!req.cookies.get('gg_admin_session')?.value) {
-      const url = new URL('/admin/login', req.url);
-      url.searchParams.set('redirect', pathname);
-      return NextResponse.redirect(url);
-    }
+  const isAdminRoute = pathname.startsWith('/admin') || pathname.startsWith('/api/admin');
+  if (isAdminRoute && pathname !== '/admin/login') {
+    return NextResponse.next();
   }
 
-  // 3. Maintenance Mode Check
   if (launchMode === 'MAINTENANCE') {
     if (!pathname.startsWith('/admin') && !pathname.startsWith('/api/admin')) {
       return new NextResponse(
@@ -67,17 +37,17 @@ export async function middleware(req: NextRequest) {
 
   const requestHeaders = new Headers(req.headers);
 
-  // 4. Private Launch Mode Check
   if (launchMode === 'PRIVATE') {
-    const isAdminRoute = pathname.startsWith('/admin') || pathname.startsWith('/api/admin');
     const isAuthRoute = pathname.startsWith('/api/auth');
 
     if (!isAdminRoute && !isAuthRoute) {
-      const adminCookie = req.cookies.get('gg_admin_session')?.value;
       const guestCookie = req.cookies.get('gg_guest_session')?.value;
-      const isValidGuest = await verifyGuestCookie(guestCookie);
+      const isValidGuest = await verifyGuestCookie(
+        guestCookie,
+        process.env.STORE_SESSION_SECRET
+      );
 
-      if (!adminCookie && !isValidGuest) {
+      if (!isValidGuest) {
         if (pathname.startsWith('/api/')) {
           return NextResponse.json({ error: 'Private store access required' }, { status: 401 });
         }
@@ -93,7 +63,6 @@ export async function middleware(req: NextRequest) {
     requestHeaders.set('x-store-access', 'granted');
   }
 
-  // 5. API Rate limiting
   if (pathname.startsWith('/api') && ratelimit) {
     const ip = req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? '127.0.0.1';
     const { success } = await ratelimit.limit(ip);
@@ -110,5 +79,15 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  matcher: [
+    /*
+     * Match all request paths except for the ones starting with:
+     * - api/webhooks (Yoco payment webhooks)
+     * - api/cron (Vercel background cron jobs)
+     * - _next/static (static files)
+     * - _next/image (image optimization files)
+     * - favicon.ico (favicon file)
+     */
+    '/((?!api/webhooks|api/cron|_next/static|_next/image|favicon.ico).*)',
+  ],
 };

@@ -2,6 +2,13 @@ import React, { useState, useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Product } from '../types';
 
+function getCreatedAtTimestamp(createdAt?: string): number | null {
+  if (!createdAt) return null;
+
+  const timestamp = Date.parse(createdAt);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
 interface FilterBarProps {
   products: Product[];
   selectedCategory: string;
@@ -60,10 +67,15 @@ export default function FilterBar({ products, selectedCategory, onFilterChange }
           return priceA - priceB;
         case 'price-high':
           return priceB - priceA;
-        case 'newest':
-          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+        case 'newest': {
+          const createdAtA = getCreatedAtTimestamp(a.createdAt);
+          const createdAtB = getCreatedAtTimestamp(b.createdAt);
+          if (createdAtA === null) return createdAtB === null ? 0 : 1;
+          if (createdAtB === null) return -1;
+          return createdAtB - createdAtA;
+        }
         case 'discount':
-          return (b.compareAtPrice ? b.compareAtPrice - b.price : 0) - (a.compareAtPrice ? a.compareAtPrice - a.price : 0);
+          return (b.originalPrice ? b.originalPrice - b.price : 0) - (a.originalPrice ? a.originalPrice - a.price : 0);
         case 'featured':
         default:
           return 0;

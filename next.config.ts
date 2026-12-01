@@ -67,6 +67,9 @@ export default withSentryConfig(nextConfig, {
   org: "ideas-to-life-studios",
   project: "nextjs",
   silent: !process.env.CI,
+  errorHandler: () => {
+    console.warn("Sentry release or source-map upload failed; continuing the build.");
+  },
   widenClientFileUpload: true,
   tunnelRoute: "/monitoring",
 });
