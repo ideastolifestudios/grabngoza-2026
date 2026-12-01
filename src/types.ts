@@ -9,6 +9,7 @@ export interface Product {
   name: string;
   price: number;
   originalPrice?: number;
+  createdAt?: string;
   image: string;
   images?: string[];
   categories: string[];
